@@ -20,7 +20,7 @@
     "@tsconfig/recommended": "^1.0.14",
     "@types/node": "^26.6.12",
     "@types/ssh2": "^1.15.6",
-    "@vercel/ncc": "^0.45.0",
+    "@vercel/ncc": "^0.45.1",
     "typescript": "^7.1.2"
   }
 }
