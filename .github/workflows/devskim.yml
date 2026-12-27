@@ -31,6 +31,9 @@ jobs:
 
       - name: Run DevSkim scanner
         uses: microsoft/DevSkim-Action@v1
+        with:
+          # Keep the default exclusions and skip the bundle containing third-party libraries.
+          ignore-globs: '**/.git/**,**/bin/**,**/dist/index.js'
 
       - name: Upload DevSkim scan results to GitHub Security tab
         uses: github/codeql-action/upload-sarif@v4.39.7
