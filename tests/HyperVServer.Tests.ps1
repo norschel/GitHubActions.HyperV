@@ -13,10 +13,10 @@ BeforeAll {
     function Stop-VM { [CmdletBinding()]param($Name, $ComputerName, [switch]$Force, [switch]$TurnOff) }
     function Disable-VMEventing { param($ComputerName, [switch]$Force) }
     function Enable-VMEventing { param($ComputerName, [switch]$Force) }
-    function Get-VMCheckpoint { [CmdletBinding()]param($VMName, $ComputerName) }
+    function Get-VMCheckpoint { [CmdletBinding()]param($VMName, $ComputerName, $ParentOf) }
     function Checkpoint-VM { [CmdletBinding()]param($Name, $ComputerName, $CheckpointName) }
-    function Restore-VMCheckpoint { [CmdletBinding(SupportsShouldProcess)]param($VMName, $ComputerName, $Name) }
-    function Remove-VMCheckpoint { [CmdletBinding(SupportsShouldProcess)]param($VMName, $ComputerName, $Name) }
+    function Restore-VMCheckpoint { [CmdletBinding(SupportsShouldProcess)]param($VMSnapshot) }
+    function Remove-VMCheckpoint { [CmdletBinding(SupportsShouldProcess)]param($VMSnapshot) }
 }
 
 Describe 'Hyper-V script' {
@@ -70,7 +70,29 @@ Describe 'Hyper-V script' {
         Should -Invoke Start-VM -Exactly -Times 1 -ParameterFilter { $Name -eq 'second' }
         Should -Invoke Start-Sleep -Exactly -Times 1
         Should -Invoke Get-VM -Exactly -Times 4 -ParameterFilter { $Name -eq 'first VM' }
-        Should -Invoke Get-VM -Exactly -Times 3 -ParameterFilter { $Name -eq 'second' }
+        Should -Invoke Get-VM -Exactly -Times 4 -ParameterFilter { $Name -eq 'second' }
+    }
+
+    It 'keeps polling if an earlier VM goes offline before the last VM is healthy' {
+        $vms.second.Heartbeat = 'NoContact'
+        Mock Start-Sleep {
+            if ($clock.elapsed++ -eq 0) {
+                $vms['first VM'].State = 'Off'
+                $vms.second.Heartbeat = 'OkApplicationsHealthy'
+            }
+            else {
+                $vms['first VM'].State = 'Running'
+            }
+        }
+        & $scriptPath @options -Action startvm
+        Should -Invoke Start-Sleep -Exactly -Times 2
+    }
+
+    It 'fails when a VM powers off during the fixed startup wait' {
+        Mock Start-Sleep { $vms.second.State = 'Off' }
+        { & $scriptPath @options -Action startvm -StartVMStatusCheckType WaitingTime -StartVMWaitTimeBasedCheckInterval 1 } |
+            Should -Throw '*running after startup wait*second*'
+        Should -Invoke Enable-VMEventing -Exactly -Times 1
     }
 
     It 'times out an unhealthy VM and identifies the unfinished target' {
@@ -113,18 +135,46 @@ Describe 'Hyper-V script' {
     }
 
     It 'checks every checkpoint before restoring any VM' {
-        Mock Get-VMCheckpoint { if ($VMName -eq 'first VM') { @{ Name = 'test' } } }
+        Mock Get-VMCheckpoint { if ($VMName -eq 'first VM') { @{ Name = 'test'; Id = 'first-id' } } }
         Mock Restore-VMCheckpoint {}
         { & $scriptPath @options -Action restorecheckpoint -CheckpointName test } | Should -Throw '*second*'
         Should -Invoke Restore-VMCheckpoint -Times 0
     }
 
+    It 'waits for the restored checkpoint ID even when the VM already looks idle' {
+        $options.VMName = 'second'
+        Mock Get-VMCheckpoint {
+            if ($ParentOf -and !$clock.elapsed) { return @{ Name = 'test'; Id = 'wrong-id' } }
+            @{ Name = 'test'; Id = 'target-id' }
+        }
+        Mock Restore-VMCheckpoint {}
+        Mock Start-Sleep { $clock.elapsed++ }
+        & $scriptPath @options -Action restorecheckpoint -CheckpointName test
+        Should -Invoke Restore-VMCheckpoint -Exactly -Times 1 -ParameterFilter { $VMSnapshot.Id -eq 'target-id' }
+        Should -Invoke Start-Sleep -Exactly -Times 1
+    }
+
+    It 'rejects a checkpoint without an ID before restoring any VM' {
+        Mock Get-VMCheckpoint {
+            if ($VMName -eq 'second') { return @{ Name = 'test' } }
+            @{ Name = 'test'; Id = 'first-id' }
+        }
+        Mock Restore-VMCheckpoint {}
+        { & $scriptPath @options -Action restorecheckpoint -CheckpointName test } |
+            Should -Throw '*checkpoint ID*second*'
+        Should -Invoke Restore-VMCheckpoint -Times 0
+        Should -Invoke Enable-VMEventing -Exactly -Times 1
+    }
+
     It 'verifies creation, restoration and removal for both VMs' {
         $snapshots = @{}
-        Mock Get-VMCheckpoint { $snapshots[$VMName] }
-        Mock Checkpoint-VM { $snapshots[$Name] = @{ Name = $CheckpointName } }
+        Mock Get-VMCheckpoint {
+            if ($ParentOf) { return $snapshots[$ParentOf.Name] }
+            $snapshots[$VMName]
+        }
+        Mock Checkpoint-VM { $snapshots[$Name] = @{ Name = $CheckpointName; Id = [guid]::NewGuid(); VMName = $Name } }
         Mock Restore-VMCheckpoint {}
-        Mock Remove-VMCheckpoint { $snapshots.Remove($VMName) }
+        Mock Remove-VMCheckpoint { $snapshots.Remove($VMSnapshot.VMName) }
         foreach ($command in 'createcheckpoint', 'restorecheckpoint', 'removecheckpoint') {
             & $scriptPath @options -Action $command -CheckpointName 'test snapshot'
         }

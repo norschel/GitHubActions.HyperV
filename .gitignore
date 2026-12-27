@@ -402,7 +402,7 @@ FodyWeavers.xsd
 index.d.ts
 index.js
 index.js.map
-index.ts
+*.tsbuildinfo
 PowerShellSshClient.d.ts
 PowerShellSshClient.js
 PowerShellSshClient.js.map

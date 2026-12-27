@@ -11,7 +11,8 @@ GitHub Actions inputs and execution. PowerShell controls VMs and checkpoints.
   runs the checked-in `dist/index.js` bundle on Node.js 24.
 - [index.ts](../index.ts) reads inputs with `@actions/core`. Both execution
   modes use `scriptParameters()` to build PowerShell arguments. Pass values
-  as separate local arguments or as JSON over SSH stdin.
+  as separate local arguments or as JSON with individually base64-encoded
+  UTF-8 values over SSH stdin. This preserves timestamp strings.
   - By default, a Windows runner starts PowerShell locally. Hyper-V cmdlets
     target the host specified by `hostname`.
   - With `sshmode: true`, a runner on any supported OS uses
@@ -36,8 +37,9 @@ GitHub Actions inputs and execution. PowerShell controls VMs and checkpoints.
 - When changing shell selection, check both SSH authentication paths.
   Both SSH and local execution honor `pwshcore` (default `true`).
 - Prefer the SSH private key when both credentials are supplied. Never log
-  passwords or private keys. Propagate nonzero exit codes through `setFailed`
-  in both execution modes.
+  passwords or private keys. Verify `sshhostfingerprint` before authentication
+  and enforce `sshtimeout` across the SSH session. Propagate nonzero exit
+  codes through `setFailed` in both execution modes.
 
 ## Build and verification
 
@@ -52,9 +54,11 @@ git diff --ignore-space-at-eol -- dist/
 
 Edit TypeScript sources and regenerate the bundle with `tsc` and `ncc` via
 `npm run build`. Include resulting `dist/` changes with source or dependency
-updates. CI expects a clean diff after rebuilding the committed files.
+updates. CI rebuilds into an empty directory and compares all files, including
+the list of generated assets.
 
-`npm test` rebuilds the action and runs the Node tests. Run
+`npm test` rebuilds the action and licenses and runs the Node tests, including
+an SSH parameter round trip through `pwsh`. Run
 `Invoke-Pester -Path ./tests -CI` with Pester 5.7.1 to check mocked Hyper-V
 operations. CI also runs [PSScriptAnalyzer](workflows/powershell.yml). The manual
 [PowerShell](workflows/HyperVActionRemotePowerShellTest.yml) and

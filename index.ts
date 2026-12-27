@@ -1,7 +1,10 @@
 import { spawn } from "node:child_process";
 import { basename, resolve } from "node:path";
-import { getInput, setFailed } from "@actions/core";
+import { createHash } from "node:crypto";
 import { PowerShellSSHClient } from "./PowerShellSshClient";
+
+// Load the ESM-only toolkit in the same ncc bundle as the CommonJS entry point.
+const core = import(/* webpackMode: "eager" */ "@actions/core");
 
 // tsc emits beside index.ts, while the published ncc bundle lives in dist/.
 const actionRoot = basename(__dirname) === "dist" ? resolve(__dirname, "..") : __dirname;
@@ -11,8 +14,8 @@ const commands = [
   "createcheckpoint", "restorecheckpoint", "removecheckpoint",
 ];
 
-function flag(name: string, fallback: boolean): boolean {
-  const value = getInput(name).toLowerCase();
+function flag(name: string, input: string, fallback: boolean): boolean {
+  const value = input.toLowerCase();
   if (!value) return fallback;
   if (["true", "1", "on", "yes"].includes(value)) return true;
   if (["false", "0", "off", "no"].includes(value)) return false;
@@ -27,7 +30,7 @@ function integer(name: string, value: string, min = 1, max = 2147483647): number
   return number;
 }
 
-export function scriptParameters(): Record<string, string> {
+export function scriptParameters(getInput: typeof import("@actions/core").getInput): Record<string, string> {
   const Action = getInput("command").toLowerCase() || "startvm";
   if (!commands.includes(Action)) {
     throw new Error(`Invalid command. Choose one of ${commands.join(", ")}.`);
@@ -64,24 +67,32 @@ export function scriptParameters(): Record<string, string> {
 }
 
 export async function run(platform = process.platform): Promise<void> {
-  const sshMode = flag("sshmode", false);
+  const { getInput } = await core;
+  const sshMode = flag("sshmode", getInput("sshmode"), false);
   if (!sshMode && platform !== "win32") {
     throw new Error("PowerShell remote mode requires Windows. Enable sshmode on this runner.");
   }
-  const shell = flag("pwshcore", true) ? "pwsh" : "powershell.exe";
-  const parameters = scriptParameters();
+  const shell = flag("pwshcore", getInput("pwshcore"), true) ? "pwsh" : "powershell.exe";
+  const parameters = scriptParameters(getInput);
 
   if (sshMode) {
+    const fingerprint = getInput("sshhostfingerprint", { required: true });
+    if (!/^SHA256:[A-Za-z0-9+/]{43}$/.test(fingerprint)) {
+      throw new Error("sshhostfingerprint must be an OpenSSH SHA256 fingerprint.");
+    }
+    const timeout = integer("sshtimeout", getInput("sshtimeout") || "1800", 1, 2147483);
     const privateKey = getInput("sshprivatekey");
     const client = new PowerShellSSHClient({
       host: getInput("sshhostname", { required: true }),
       port: integer("sshport", getInput("sshport") || "22", 1, 65535),
+      hostVerifier: (key: Buffer) =>
+        "SHA256:" + createHash("sha256").update(key).digest("base64").replace(/=$/, "") === fingerprint,
       username: getInput("sshusername", { required: true }),
       ...(privateKey ? { privateKey } : {
         password: getInput("sshpassword", { required: true, trimWhitespace: false }),
       }),
     }, shell);
-    await client.executeScript(scriptPath, parameters);
+    await client.executeScript(scriptPath, parameters, timeout * 1000);
     return;
   }
 
@@ -99,5 +110,8 @@ export async function run(platform = process.platform): Promise<void> {
 }
 
 if (require.main === module) {
-  run().catch(error => setFailed(error instanceof Error ? error.message : String(error)));
+  run().catch(async error => {
+    const { setFailed } = await core;
+    setFailed(error instanceof Error ? error.message : String(error));
+  });
 }

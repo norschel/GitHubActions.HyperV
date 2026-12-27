@@ -16,7 +16,7 @@
         {
             "label": "ncc",
             "type": "shell",
-            "command": "npm run build -- --license licenses.txt",
+            "command": "npm run build",
             "problemMatcher": [],
             "group": {
                 "kind": "build",

@@ -9,8 +9,13 @@ export class PowerShellSSHClient {
     private readonly client = new Client(),
   ) {}
 
-  async executeScript(scriptPath: string, parameters: Record<string, string>): Promise<void> {
+  async executeScript(scriptPath: string, parameters: Record<string, string>, timeoutMs: number): Promise<void> {
+    let timer: NodeJS.Timeout | undefined;
     const disconnected = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        reject(new Error(`SSH operation timed out after ${timeoutMs / 1000} seconds.`));
+        this.client.destroy();
+      }, timeoutMs);
       this.client.on("error", reject);
       this.client.once("close", () => reject(new Error("SSH connection closed unexpectedly.")));
     });
@@ -22,6 +27,7 @@ export class PowerShellSSHClient {
       await Promise.race([ready, disconnected]);
       await Promise.race([this.runRemote(scriptPath, parameters), disconnected]);
     } finally {
+      clearTimeout(timer);
       this.client.end();
     }
   }
@@ -46,14 +52,15 @@ export class PowerShellSSHClient {
         sftp.end();
       }
 
-      // ASCII stdin works with both Windows PowerShell and PowerShell Core.
-      const input = Buffer.from(JSON.stringify(parameters), "utf8").toString("base64");
+      // Encode each string before JSON parsing to prevent implicit DateTime conversion.
+      const input = JSON.stringify(parameters, (key, value) =>
+        key ? Buffer.from(value, "utf8").toString("base64") : value);
       await this.command(`${folder}
-        $bytes = [Convert]::FromBase64String([Console]::ReadLine())
-        $values = [Text.Encoding]::UTF8.GetString($bytes) | ConvertFrom-Json
+        $values = [Console]::ReadLine() | ConvertFrom-Json
         $parameters = @{}
         foreach ($property in $values.PSObject.Properties) {
-          $parameters[$property.Name] = $property.Value
+          $bytes = [Convert]::FromBase64String($property.Value)
+          $parameters[$property.Name] = [Text.Encoding]::UTF8.GetString($bytes)
         }
         & (Join-Path $dir 'HyperVServer.ps1') @parameters
         if ($LASTEXITCODE) { exit $LASTEXITCODE }`, input);

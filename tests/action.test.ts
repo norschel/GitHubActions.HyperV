@@ -3,12 +3,15 @@ import childProcess from "node:child_process";
 import { EventEmitter } from "node:events";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
-import { beforeEach, afterEach, test } from "node:test";
-import { Client, ConnectConfig } from "ssh2";
-import { run, scriptParameters } from "../index";
+import { before, beforeEach, afterEach, test } from "node:test";
+import { Client, ConnectConfig, SyncHostVerifier } from "ssh2";
+import { run, scriptParameters as readParameters } from "../index";
 import { PowerShellSSHClient } from "../PowerShellSshClient";
 
 const bundle: typeof import("../index") = require("../dist/index.js");
+let getInput: typeof import("@actions/core").getInput;
+before(async () => { ({ getInput } = await import("@actions/core")); });
+const scriptParameters = () => readParameters(getInput);
 const original = process.env;
 const script = resolve(__dirname, "../ps/HyperVServer.ps1");
 const names = "VM one, VM two & 'three'";
@@ -84,6 +87,7 @@ function sshInputs() {
   Object.assign(process.env, {
     INPUT_SSHMODE: "true", INPUT_SSHHOSTNAME: "gateway", INPUT_SSHUSERNAME: "runner",
     INPUT_SSHPASSWORD: " password ",
+    INPUT_SSHHOSTFINGERPRINT: "SHA256:mMqNFkZX1musX+JNx4OV7g8Qo14Z0TWl8OwJN0GrZcY",
   });
 }
 
@@ -91,6 +95,20 @@ test("refuses an invalid SSH port before connecting", async () => {
   sshInputs();
   process.env.INPUT_SSHPORT = "22xyz";
   await assert.rejects(run(), /sshport/);
+});
+
+test("refuses missing or invalid host pins and out-of-range timeouts before connecting", async t => {
+  const connect = t.mock.method(Client.prototype, "connect", () => { throw new Error("unexpected connection"); });
+  sshInputs();
+  for (const timeout of ["0", "1.5", "2147484"]) {
+    process.env.INPUT_SSHTIMEOUT = timeout;
+    await assert.rejects(run(), /sshtimeout/);
+  }
+  for (const pin of ["", "MD5:abc", "SHA256:short"]) {
+    process.env.INPUT_SSHHOSTFINGERPRINT = pin;
+    await assert.rejects(run(), /sshhostfingerprint/);
+  }
+  assert.equal(connect.mock.callCount(), 0);
 });
 
 for (const key of [true, false]) {
@@ -109,7 +127,12 @@ for (const key of [true, false]) {
       callback(new Error("mock exec error"));
     });
     await assert.rejects(run(), /mock exec error/);
-    assert.deepEqual(config, {
+    assert.ok(config);
+    const { hostVerifier, ...options } = config;
+    const verify = hostVerifier as SyncHostVerifier;
+    assert.equal(verify(Buffer.from("test host key")), true);
+    assert.equal(verify(Buffer.from("different key")), false);
+    assert.deepEqual(options, {
       host: "gateway", port: 22, username: "runner",
       ...(key ? { privateKey: "key" } : { password: " password " }),
     });
@@ -120,16 +143,19 @@ class MockSSH extends EventEmitter {
   commands: string[] = [];
   uploads: string[] = [];
   ended = false;
+  destroyed = false;
   sftpEnded = false;
   input = "";
-  constructor(readonly failure?: "upload" | "sftp" | "exit" | "disconnect") { super(); }
+  constructor(readonly failure?: "upload" | "sftp" | "exit" | "disconnect" | "stalled-upload" | "stalled-command") { super(); }
   connect() { this.emit("ready"); }
   end() { this.ended = true; }
+  destroy() { this.destroyed = true; this.emit("close"); }
   sftp(callback: Function) {
     if (this.failure === "sftp") return callback(new Error("SFTP unavailable"));
     callback(null, {
       fastPut: (local: string, remote: string, done: Function) => {
         this.uploads.push(local);
+        if (this.failure === "stalled-upload") return;
         assert.ok(remote.startsWith("C:\\Temp Folder\\"));
         done(this.failure === "upload" ? new Error("upload failed") : null);
       },
@@ -141,11 +167,12 @@ class MockSSH extends EventEmitter {
     this.commands.push(code);
     const stream = Object.assign(new EventEmitter(), {
       stderr: new EventEmitter(),
-      end: (data: string) => { this.input = Buffer.from(data, "base64").toString(); },
+      end: (data: string) => { this.input = data; },
     });
     callback(null, stream);
     if (code.includes("New-Item")) stream.emit("data", Buffer.from("C:\\Temp Folder\r\n"));
     if (code.includes("ReadLine") && this.failure === "disconnect") return this.emit("close");
+    if (code.includes("ReadLine") && this.failure === "stalled-command") return;
     stream.emit("close", code.includes("ReadLine") && this.failure === "exit" ? 7 : 0);
   }
 }
@@ -153,13 +180,41 @@ class MockSSH extends EventEmitter {
 test("SSH uploads both scripts, sends parameters as data and finishes cleanup", async () => {
   const connection = new MockSSH();
   const client = new PowerShellSSHClient({}, "pwsh", connection as unknown as Client);
-  await client.executeScript(script, scriptParameters());
+  await client.executeScript(script, scriptParameters(), 5000);
   assert.deepEqual(connection.uploads, [script, resolve(__dirname, "../ps/Logging.ps1")]);
-  assert.deepEqual(JSON.parse(connection.input), scriptParameters());
+  assert.deepEqual(JSON.parse(connection.input, (key, value) =>
+    key ? Buffer.from(value, "base64").toString() : value), scriptParameters());
   assert.ok(connection.commands.every(code => !code.includes(names)));
   assert.match(connection.commands[2], /Remove-Item/);
   assert.ok(connection.ended && connection.sftpEnded);
 });
+
+test("PowerShell receives distinct timestamp names and Unicode literally over SSH stdin", async () => {
+  const connection = new MockSSH();
+  const client = new PowerShellSSHClient({}, "pwsh", connection as unknown as Client);
+  const parameters = {
+    VMName: "2026-12-27T18:05:46.123Z", CheckpointName: "2026-12-27T18:05:46.998Z",
+    ComputerName: "höst", Action: "createcheckpoint",
+  };
+  await client.executeScript(script, parameters, 5000);
+  // Exercise the real decoder, substituting a harmless echo for the Hyper-V script.
+  const decoder = connection.commands[1].replace(
+    "& (Join-Path $dir 'HyperVServer.ps1') @parameters", "$parameters | ConvertTo-Json -Compress");
+  const result = childProcess.spawnSync("pwsh", ["-NoProfile", "-NonInteractive", "-EncodedCommand",
+    Buffer.from(decoder, "utf16le").toString("base64")],
+    { input: connection.input, encoding: "utf8", timeout: 15000 });
+  assert.equal(result.status, 0, result.error?.message || result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), parameters);
+});
+
+for (const failure of ["stalled-upload", "stalled-command"] as const) {
+  test(`SSH aborts a ${failure} at the overall deadline`, async () => {
+    const connection = new MockSSH(failure);
+    const client = new PowerShellSSHClient({}, "pwsh", connection as unknown as Client);
+    await assert.rejects(client.executeScript(script, scriptParameters(), 20), /timed out/);
+    assert.ok(connection.destroyed && connection.ended);
+  });
+}
 
 for (const [failure, expected] of [
   ["sftp", /SFTP unavailable/], ["upload", /upload failed/],
@@ -168,7 +223,7 @@ for (const [failure, expected] of [
   test(`SSH closes after ${failure} failure`, async () => {
     const connection = new MockSSH(failure);
     const client = new PowerShellSSHClient({}, "pwsh", connection as unknown as Client);
-    await assert.rejects(client.executeScript(script, scriptParameters()), expected);
+    await assert.rejects(client.executeScript(script, scriptParameters(), 5000), expected);
     if (failure !== "disconnect") assert.match(connection.commands.at(-1)!, /Remove-Item/);
     assert.ok(connection.ended);
   });

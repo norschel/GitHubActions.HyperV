@@ -33,7 +33,7 @@ function Get-TargetVM {
     return $matchesFound[0]
 }
 
-function Test-TargetCheckpoint {
+function Get-TargetCheckpoint {
     param([string]$Name)
 
     $checkpoints = @(Get-VMCheckpoint -VMName $Name -ComputerName $ComputerName -ErrorAction Stop |
@@ -41,7 +41,7 @@ function Test-TargetCheckpoint {
     if ($checkpoints.Count -gt 1) {
         throw "Multiple checkpoints named '$CheckpointName' exist on '$Name'."
     }
-    return $checkpoints.Count -eq 1
+    if ($checkpoints.Count) { return $checkpoints[0] }
 }
 
 function Wait-VMState {
@@ -54,20 +54,22 @@ function Wait-VMState {
     )
 
     $timer = [System.Diagnostics.Stopwatch]::StartNew()
-    $pending = $Names
-    while ($pending.Count -gt 0) {
-        $remaining = @()
-        foreach ($name in $pending) {
+    # A VM can leave the requested state while other targets are still starting.
+    while ($true) {
+        $pending = @()
+        foreach ($name in $Names) {
             $vm = Get-TargetVM $name
-            if (& $Ready $vm) {
-                write-LogInfo "VM '$name' reached the requested state ($Description)."
-            }
-            else {
-                $remaining += $name
+            if (!(& $Ready $vm)) {
+                $pending += $name
             }
         }
-        if (!$remaining.Count) { return }
-        $pending = $remaining
+        if (!$pending.Count) {
+            write-LogInfo "Reached the requested state ($Description) on $($Names -join ', ')."
+            return
+        }
+        if ($TimeoutSeconds -eq 0) {
+            throw "Expected $Description on $($pending -join ', ')."
+        }
         $secondsLeft = $TimeoutSeconds - $timer.Elapsed.TotalSeconds
         if ($secondsLeft -le 0) {
             if ($TurnOffOnTimeout) {
@@ -125,8 +127,12 @@ function Start-TargetVM {
             }
         }
         'WaitingTime' {
-            Wait-VMState $Names 'running' -TimeoutSeconds $timeout -Ready { param($vm) $vm.State -eq 'Running' }
+            $running = { param($vm) $vm.State -eq 'Running' }
+            Wait-VMState $Names 'running' -TimeoutSeconds $timeout -Ready $running
             Wait-StartupInterval $WaitSeconds $Notifications
+            if ($WaitSeconds -gt 0) {
+                Wait-VMState $Names 'running after startup wait' -TimeoutSeconds 0 -Ready $running
+            }
         }
         'None' { write-LogInfo 'Skipping startup status checks.' }
     }
@@ -155,14 +161,19 @@ function Invoke-CheckpointAction {
     param([string[]]$Names)
 
     # Check every target before changing any checkpoint.
+    $checkpoints = @{}
     foreach ($name in $Names) {
-        $exists = Test-TargetCheckpoint $name
-        if ($Action -eq 'createcheckpoint' -and $exists) {
+        $snapshot = Get-TargetCheckpoint $name
+        if ($Action -eq 'createcheckpoint' -and $snapshot) {
             throw "Checkpoint '$CheckpointName' already exists on '$name'."
         }
-        if ($Action -ne 'createcheckpoint' -and !$exists) {
+        if ($Action -ne 'createcheckpoint' -and !$snapshot) {
             throw "Checkpoint '$CheckpointName' does not exist on '$name'."
         }
+        if ($Action -eq 'restorecheckpoint' -and !$snapshot.Id) {
+            throw "Cannot determine checkpoint ID for '$CheckpointName' on '$name'."
+        }
+        $checkpoints[$name] = $snapshot
     }
 
     foreach ($name in $Names) {
@@ -172,10 +183,10 @@ function Invoke-CheckpointAction {
                 Checkpoint-VM -Name $name -ComputerName $ComputerName -CheckpointName $CheckpointName -ErrorAction Stop
             }
             'restorecheckpoint' {
-                Restore-VMCheckpoint -VMName $name -ComputerName $ComputerName -Name $CheckpointName -Confirm:$false -ErrorAction Stop
+                Restore-VMCheckpoint -VMSnapshot $checkpoints[$name] -Confirm:$false -ErrorAction Stop
             }
             'removecheckpoint' {
-                Remove-VMCheckpoint -VMName $name -ComputerName $ComputerName -Name $CheckpointName -Confirm:$false -ErrorAction Stop
+                Remove-VMCheckpoint -VMSnapshot $checkpoints[$name] -Confirm:$false -ErrorAction Stop
             }
         }
     }
@@ -183,9 +194,13 @@ function Invoke-CheckpointAction {
     Wait-VMState $Names $Action -Ready {
         param($vm)
         switch ($Action) {
-            'createcheckpoint' { $vm.Status -notmatch 'Creating' -and (Test-TargetCheckpoint $vm.Name) }
-            'restorecheckpoint' { $vm.Status -notmatch 'Applying' -and $vm.State -ne 'ApplyingSnapshot' }
-            'removecheckpoint' { $vm.Status -notmatch 'Merg' -and !(Test-TargetCheckpoint $vm.Name) }
+            'createcheckpoint' { $vm.Status -notmatch 'Creating' -and (Get-TargetCheckpoint $vm.Name) }
+            'restorecheckpoint' {
+                if ($vm.Status -match 'Applying' -or $vm.State -eq 'ApplyingSnapshot') { return $false }
+                $parent = Get-VMCheckpoint -ParentOf $vm -ErrorAction Stop
+                $parent.Id -eq $checkpoints[$vm.Name].Id
+            }
+            'removecheckpoint' { $vm.Status -notmatch 'Merg' -and !(Get-TargetCheckpoint $vm.Name) }
         }
     }
 }

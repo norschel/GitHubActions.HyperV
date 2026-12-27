@@ -61,6 +61,14 @@ inputs:
     description: 'SSH Host, IP or DNS Name'
     required: false
     default: ''
+  sshhostfingerprint:
+    description: 'Trusted OpenSSH SHA256 host key fingerprint, required in SSH mode'
+    required: false
+    default: ''
+  sshtimeout:
+    description: 'Overall SSH timeout in seconds, including uploads, execution and cleanup'
+    required: false
+    default: '1800'
   sshport:
     description: 'SSH Port'
     required: false
