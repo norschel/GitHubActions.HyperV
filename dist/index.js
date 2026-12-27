@@ -8,127 +8,102 @@
 
 Object.defineProperty(exports, "__esModule", ({ value: true }));
 exports.PowerShellSSHClient = void 0;
+const node_crypto_1 = __nccwpck_require__(7598);
+const node_path_1 = __nccwpck_require__(6760);
 const ssh2_1 = __nccwpck_require__(5472);
-var _disconnected = false;
 class PowerShellSSHClient {
     config;
-    pwsh;
+    shell;
     client;
-    constructor(config, pwsh = "pwsh") {
+    constructor(config, shell, client = new ssh2_1.Client()) {
         this.config = config;
-        this.pwsh = pwsh;
-        this.client = new ssh2_1.Client();
+        this.shell = shell;
+        this.client = client;
     }
-    async executeScript(scriptPath, scriptArguments) {
-        console.log("### SSH Tunnel - Executing script:" + scriptPath);
-        const conn = await this.connect();
-        console.log("### SSH Tunnel - Retrieving remote temp folder");
-        var remoteTempFolder = await this.sendCommand('echo %temp%', conn);
-        remoteTempFolder = remoteTempFolder.trim();
-        console.log("### SSH Tunnel - Remote temp folder: " + remoteTempFolder);
-        var remoteScriptPath = String.prototype.concat(remoteTempFolder, '\\HyperVServer.ps1');
-        console.log("### SSH Tunnel - Remote script path: " + remoteScriptPath);
-        await this.uploadFile(conn, scriptPath, remoteScriptPath);
-        // we need to upload the logging lib into ps folder because of relative paths which are different in PS-Mode
-        var remoteLogScriptPath = String.prototype.concat(remoteTempFolder, '\\Logging.ps1');
-        console.log("### SSH Tunnel - Remote script path: " + remoteLogScriptPath);
-        // figure out the logging lib path based on the script path
-        var path = __nccwpck_require__(6928);
-        var scriptFileName = path.basename(scriptPath);
-        scriptFileName = scriptFileName.substring(0, scriptFileName.length - 4);
-        var logScriptPath = scriptPath.replace(scriptFileName, "Logging");
-        await this.uploadFile(conn, logScriptPath, remoteLogScriptPath);
-        var result = await this.sendCommand(`${this.pwsh} -File ${remoteScriptPath} ${scriptArguments}`, conn);
-        result = result.trim();
-        //console.log("### SSH Tunnel - Script result: ");
-        //console.log(result);
-        await this.disconnect(conn);
-        console.log("### SSH Tunnel - Script executed");
-        return result;
-    }
-    async connect() {
-        return new Promise((resolve, reject) => {
-            this.client
-                .on('ready', () => {
-                console.log("### SSH Tunnel - Connection ready");
-                resolve(this.client);
-            })
-                .on('error', (err) => {
-                if (!_disconnected) {
-                    console.log("### SSH Tunnel - Connection error");
-                    console.log(err);
-                    reject(err);
-                }
-            })
-                /*.on('keyboard-interactive', function (this: any, name, descr, lang, prompts, finish) {
-                console.log("### SSH Tunnel - Warning: KEYBOARD INTERACTIVE is used. It's not secure.");
-                var password = this.config.password;
-                return finish([password])
-                })*/
-                .connect(this.config);
-            _disconnected = false;
-            console.log("### SSH Tunnel - Connected");
+    async executeScript(scriptPath, parameters) {
+        const disconnected = new Promise((_, reject) => {
+            this.client.on("error", reject);
+            this.client.once("close", () => reject(new Error("SSH connection closed unexpectedly.")));
         });
-    }
-    async uploadFile(conn, localPath, remotePath) {
-        await new Promise((resolve, reject) => {
-            conn.sftp((err, sftp) => {
-                console.log("### SSH Tunnel - Initiating SFTP connection");
-                if (err) {
-                    console.log("### SSH Tunnel - SFTP connection error");
-                    reject(err);
-                }
-                console.log("### SSH Tunnel - SFTP connection established");
-                console.log("### SSH Tunnel - Uploading file " + localPath + " to " + remotePath);
-                sftp.fastPut(localPath, remotePath, {}, (err) => {
-                    if (err) {
-                        console.log("### SSH Tunnel - File upload error");
-                        reject(err);
-                    }
-                    console.log("### SSH Tunnel - File uploaded");
-                    resolve();
-                });
+        try {
+            const ready = new Promise(resolve => {
+                this.client.once("ready", resolve);
+                this.client.connect(this.config);
             });
-        });
+            await Promise.race([ready, disconnected]);
+            await Promise.race([this.runRemote(scriptPath, parameters), disconnected]);
+        }
+        finally {
+            this.client.end();
+        }
     }
-    async sendCommand(command, conn) {
-        return new Promise((resolve, reject) => {
-            console.log("### SSH Tunnel - Trying to execute command: " + command);
-            conn.exec(command, (err, stream) => {
-                if (err) {
-                    console.log("### SSH Tunnel - Command error");
-                    this.disconnect(conn);
-                    reject(err);
-                }
-                console.log("### SSH Tunnel - Command executing");
-                var result = '';
-                stream
-                    .on('close', (code, signal) => {
-                    console.log("### SSH Tunnel - Command executed");
-                    if (code != undefined && Number.parseInt(code) !== 0) {
-                        console.log("### SSH Tunnel - Error executing command via PowerShell. Exit code: " + code + " Signal: " + signal);
-                        reject("Error executing command via PowerShell. Exit code:" + code + " Signal:" + signal);
-                    }
-                    console.log("### SSH Tunnel - Successfull executed script via PowerShell. Exit code:" + code + " signal:" + signal);
-                    resolve(result);
-                })
-                    .on('data', (data) => {
-                    result += data.toString().trim();
-                    console.log(data.toString().trim());
-                })
-                    .stderr.on('data', (data) => {
-                    console.log('(SSH-Error) ' + data.toString().trim());
-                    //reject(data.toString().trim());
-                });
+    async runRemote(scriptPath, parameters) {
+        // Only the generated directory name is interpolated into PowerShell source.
+        const folder = `$dir = Join-Path ([IO.Path]::GetTempPath()) 'hyperv-${(0, node_crypto_1.randomUUID)()}'`;
+        const remoteDir = await this.command(`${folder}
+      (New-Item -ItemType Directory -Path $dir).FullName`);
+        try {
+            const sftp = await new Promise((resolve, reject) => {
+                this.client.sftp((error, session) => error ? reject(error) : resolve(session));
             });
-        });
+            try {
+                for (const file of ["HyperVServer.ps1", "Logging.ps1"]) {
+                    await new Promise((resolve, reject) => {
+                        sftp.fastPut((0, node_path_1.join)((0, node_path_1.dirname)(scriptPath), file), node_path_1.win32.join(remoteDir, file), error => error ? reject(error) : resolve());
+                    });
+                }
+            }
+            finally {
+                sftp.end();
+            }
+            // ASCII stdin works with both Windows PowerShell and PowerShell Core.
+            const input = Buffer.from(JSON.stringify(parameters), "utf8").toString("base64");
+            await this.command(`${folder}
+        $bytes = [Convert]::FromBase64String([Console]::ReadLine())
+        $values = [Text.Encoding]::UTF8.GetString($bytes) | ConvertFrom-Json
+        $parameters = @{}
+        foreach ($property in $values.PSObject.Properties) {
+          $parameters[$property.Name] = $property.Value
+        }
+        & (Join-Path $dir 'HyperVServer.ps1') @parameters
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }`, input);
+        }
+        finally {
+            await this.command(`${folder}
+        Remove-Item -LiteralPath $dir -Recurse -Force`).catch(error => {
+                console.warn("Could not clean up remote temporary directory.", error.message);
+            });
+        }
     }
-    async disconnect(conn) {
+    command(script, input) {
+        const command = `$ErrorActionPreference = 'Stop'
+      [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+      ${script}`;
+        const encoded = Buffer.from(command, "utf16le").toString("base64");
         return new Promise((resolve, reject) => {
-            console.log("### SSH Tunnel - Disconnecting");
-            conn.end();
-            _disconnected = true;
-            console.log("### SSH Tunnel - Disconnected");
+            this.client.exec(`${this.shell} -NoProfile -NonInteractive -EncodedCommand ${encoded}`, (error, stream) => {
+                if (error)
+                    return reject(error);
+                const output = [];
+                stream.once("error", reject);
+                stream.on("data", (chunk) => {
+                    if (input)
+                        process.stdout.write(chunk);
+                    else
+                        output.push(chunk);
+                });
+                stream.stderr.on("data", (chunk) => process.stderr.write(chunk));
+                stream.once("close", (code, signal) => {
+                    if (code !== 0 || signal) {
+                        reject(new Error(`Remote PowerShell exited with ${signal || "code " + code}.`));
+                    }
+                    else {
+                        resolve(Buffer.concat(output).toString("utf8").trim());
+                    }
+                });
+                if (input)
+                    stream.end(input + "\n");
+            });
         });
     }
 }
@@ -4608,19 +4583,6 @@ module.exports = {
       hash: bcrypt_hash,
       pbkdf: bcrypt_pbkdf
 };
-
-
-/***/ }),
-
-/***/ 4982:
-/***/ ((module, __unused_webpack_exports, __nccwpck_require__) => {
-
-"use strict";
-
-
-const binding = __nccwpck_require__(5243);
-
-module.exports = binding.getCPUInfo;
 
 
 /***/ }),
@@ -15276,7 +15238,7 @@ const crypto = __nccwpck_require__(6982);
 
 let cpuInfo;
 try {
-  cpuInfo = __nccwpck_require__(4982)();
+  cpuInfo = __nccwpck_require__(4573)();
 } catch {}
 
 const { bindingAvailable, CIPHER_INFO, MAC_INFO } = __nccwpck_require__(2888);
@@ -15663,7 +15625,7 @@ let AESGCMDecipher;
 let ChaChaPolyDecipher;
 let GenericDecipher;
 try {
-  binding = __nccwpck_require__(8440);
+  binding = __nccwpck_require__(406);
   ({ AESGCMCipher, ChaChaPolyCipher, GenericCipher,
      AESGCMDecipher, ChaChaPolyDecipher, GenericDecipher } = binding);
 } catch {}
@@ -49337,17 +49299,11 @@ module.exports = {
 
 /***/ }),
 
-/***/ 5243:
-/***/ ((module, __unused_webpack_exports, __nccwpck_require__) => {
+/***/ 406:
+/***/ ((module) => {
 
-module.exports = require(__nccwpck_require__.ab + "build/Release/cpufeatures.node")
-
-/***/ }),
-
-/***/ 8440:
-/***/ ((module, __unused_webpack_exports, __nccwpck_require__) => {
-
-module.exports = require(__nccwpck_require__.ab + "lib/protocol/crypto/build/Release/sshcrypto.node")
+"use strict";
+module.exports = require("./crypto/build/Release/sshcrypto.node");
 
 /***/ }),
 
@@ -49388,6 +49344,14 @@ module.exports = require("child_process");
 
 "use strict";
 module.exports = require("console");
+
+/***/ }),
+
+/***/ 4573:
+/***/ ((module) => {
+
+"use strict";
+module.exports = require("cpu-features");
 
 /***/ }),
 
@@ -49463,6 +49427,14 @@ module.exports = require("net");
 
 /***/ }),
 
+/***/ 1421:
+/***/ ((module) => {
+
+"use strict";
+module.exports = require("node:child_process");
+
+/***/ }),
+
 /***/ 7598:
 /***/ ((module) => {
 
@@ -49476,6 +49448,14 @@ module.exports = require("node:crypto");
 
 "use strict";
 module.exports = require("node:events");
+
+/***/ }),
+
+/***/ 6760:
+/***/ ((module) => {
+
+"use strict";
+module.exports = require("node:path");
 
 /***/ }),
 
@@ -51285,186 +51265,109 @@ var __webpack_exports__ = {};
 var exports = __webpack_exports__;
 
 Object.defineProperty(exports, "__esModule", ({ value: true }));
-const child_process_1 = __nccwpck_require__(5317);
+exports.scriptParameters = scriptParameters;
+exports.run = run;
+const node_child_process_1 = __nccwpck_require__(1421);
+const node_path_1 = __nccwpck_require__(6760);
 const core_1 = __nccwpck_require__(7484);
-const os_1 = __nccwpck_require__(857);
 const PowerShellSshClient_1 = __nccwpck_require__(7458);
-async function main() {
-    // https://stackoverflow.com/questions/8683895/how-do-i-determine-the-current-operating-system-with-node-js
-    (0, core_1.startGroup)("Hyper-V action general information");
-    console.log(`Starting the HyperV action on Hyper-V host ${os_1.hostname} using the plattform ${(0, os_1.platform)()}`);
-    var isSshModeEnabledString = (0, core_1.getInput)("SSHMode", { required: false, trimWhitespace: true });
-    var isSshModeEnabled = getBoolean(isSshModeEnabledString);
-    // we check if ssh mode is enabled
-    // if it is enabled, we will use ssh to execute the commands on the remote machine
-    // ssh works on all platforms (Windows, Mac, Linux)
-    // if ssh mode is not enabled, we will use PowerShell to execute the commands on the remote machine
-    // PowerShell works only on Windows
-    if (!isSshModeEnabled) {
-        console.log("SSH mode is not enabled. Using PowerShell remote protocol.");
-        await executeInPowerShellRemoteMode();
-    }
-    else {
-        console.log("SSH mode is enabled. Using SSH protocol.");
-        // ssh mode is enabled
-        await executeInSSHMode();
-    }
+// tsc emits beside index.ts, while the published ncc bundle lives in dist/.
+const actionRoot = (0, node_path_1.basename)(__dirname) === "dist" ? (0, node_path_1.resolve)(__dirname, "..") : __dirname;
+const scriptPath = (0, node_path_1.resolve)(actionRoot, "ps", "HyperVServer.ps1");
+const commands = [
+    "startvm", "shutdownvm", "turnoffvm",
+    "createcheckpoint", "restorecheckpoint", "removecheckpoint",
+];
+function flag(name, fallback) {
+    const value = (0, core_1.getInput)(name).toLowerCase();
+    if (!value)
+        return fallback;
+    if (["true", "1", "on", "yes"].includes(value))
+        return true;
+    if (["false", "0", "off", "no"].includes(value))
+        return false;
+    throw new Error(`${name} must be true or false.`);
 }
-async function executeInPowerShellRemoteMode() {
-    var isWin = process.platform === "win32";
-    if (isWin) {
-        // Executing using powershell shell
-        console.log("Starting executing PowerShell commands.");
-        // https://www.freecodecamp.org/news/node-js-child-processes-everything-you-need-to-know-e69498fe970a/
-        // https://nodejs.org/api/child_process.html
-        // https://2ality.com/2018/05/child-process-streams.html
-        var hyperVCmd = String.prototype.concat(".\\ps\\HyperVServer.ps1");
-        hyperVCmd += String.prototype.concat(createHyperVScriptCommand());
-        (0, core_1.endGroup)();
-        const pwshHyperV = (0, child_process_1.spawn)(getPwsh(), [hyperVCmd], {
+function integer(name, value, min = 1, max = 2147483647) {
+    const number = Number(value);
+    if (!/^\d+$/.test(value) || number < min || number > max) {
+        throw new Error(`${name} must be an integer between ${min} and ${max}.`);
+    }
+    return number;
+}
+function scriptParameters() {
+    const Action = (0, core_1.getInput)("command").toLowerCase() || "startvm";
+    if (!commands.includes(Action)) {
+        throw new Error(`Invalid command. Choose one of ${commands.join(", ")}.`);
+    }
+    const parameters = {
+        ComputerName: (0, core_1.getInput)("hostname", { required: true }),
+        Action,
+        VMName: (0, core_1.getInput)("vmname", { required: true }),
+    };
+    if (parameters.VMName.split(",").some(name => !name.trim())) {
+        throw new Error("vmname contains an empty VM name.");
+    }
+    const checkpoint = (0, core_1.getInput)("checkpointname", { required: Action.endsWith("checkpoint") });
+    if (checkpoint)
+        parameters.CheckpointName = checkpoint;
+    for (const name of ["StartVMStatusCheckType", "HyperV_PsModuleVersion"]) {
+        const value = (0, core_1.getInput)(name);
+        if (value)
+            parameters[name] = value;
+    }
+    for (const name of [
+        "StartVMWaitTimeBasedCheckInterval",
+        "HyperV_StartVMWaitingNumberOfStatusNotifications",
+        "HyperV_StartVMAppHealthyHeartbeatTimeout",
+    ]) {
+        const value = (0, core_1.getInput)(name);
+        if (value)
+            parameters[name] = String(integer(name, value, 0));
+    }
+    for (const [name, value] of Object.entries(parameters)) {
+        if (/^[-\u2013\u2014\u2015]|[\r\n\0]/.test(value)) {
+            throw new Error(`${name} cannot start with a dash or contain line breaks or null characters.`);
+        }
+    }
+    return parameters;
+}
+async function run(platform = process.platform) {
+    const sshMode = flag("sshmode", false);
+    if (!sshMode && platform !== "win32") {
+        throw new Error("PowerShell remote mode requires Windows. Enable sshmode on this runner.");
+    }
+    const shell = flag("pwshcore", true) ? "pwsh" : "powershell.exe";
+    const parameters = scriptParameters();
+    if (sshMode) {
+        const privateKey = (0, core_1.getInput)("sshprivatekey");
+        const client = new PowerShellSshClient_1.PowerShellSSHClient({
+            host: (0, core_1.getInput)("sshhostname", { required: true }),
+            port: integer("sshport", (0, core_1.getInput)("sshport") || "22", 1, 65535),
+            username: (0, core_1.getInput)("sshusername", { required: true }),
+            ...(privateKey ? { privateKey } : {
+                password: (0, core_1.getInput)("sshpassword", { required: true, trimWhitespace: false }),
+            }),
+        }, shell);
+        await client.executeScript(scriptPath, parameters);
+        return;
+    }
+    const args = Object.entries(parameters).flatMap(([name, value]) => [`-${name}`, value]);
+    await new Promise((resolve, reject) => {
+        const child = (0, node_child_process_1.spawn)(shell, ["-NoProfile", "-NonInteractive", "-File", scriptPath, ...args], {
             stdio: "inherit",
         });
-        await new Promise((resolve) => {
-            pwshHyperV.on("close", (code) => {
-                console.log(`PowerShell process exited with code ${code}`);
-                if (code != 0) {
-                    (0, core_1.setFailed)(`PowerShell process exited with code ${code}`);
-                }
+        child.once("error", reject);
+        child.once("close", (code, signal) => {
+            if (code === 0)
                 resolve();
-            });
+            else
+                reject(new Error(`PowerShell exited with ${signal || "code " + code}.`));
         });
-        console.log("### DONE");
-    }
-    else {
-        console.error("Connecting via PowerShell remote protocol is only supported on Windows. Please enable SSH mode.");
-    }
-}
-function createHyperVScriptCommand() {
-    var action = (0, core_1.getInput)("Command", { required: true, trimWhitespace: true });
-    var vmName = (0, core_1.getInput)("VMName", { required: true, trimWhitespace: true });
-    var computername = (0, core_1.getInput)("Hostname", {
-        required: true,
-        trimWhitespace: true,
     });
-    var CheckpointName = (0, core_1.getInput)("CheckpointName", {
-        required: false,
-        trimWhitespace: true,
-    });
-    var StartVMWaitTimeBasedCheckInterval = (0, core_1.getInput)("StartVMWaitTimeBasedCheckInterval", { required: false, trimWhitespace: true });
-    var StartVMStatusCheckType = (0, core_1.getInput)("StartVMStatusCheckType", {
-        required: false,
-        trimWhitespace: true,
-    });
-    var HyperV_StartVMWaitingNumberOfStatusNotifications = (0, core_1.getInput)("HyperV_StartVMWaitingNumberOfStatusNotifications", { required: false, trimWhitespace: true });
-    var HyperV_StartVMAppHealthyHeartbeatTimeout = (0, core_1.getInput)("HyperV_StartVMAppHealthyHeartbeatTimeout", { required: false, trimWhitespace: true });
-    var HyperV_PsModuleVersion = (0, core_1.getInput)("HyperV_PsModuleVersion", {
-        required: false,
-        trimWhitespace: true,
-    });
-    var optionalParameters = "";
-    if (!isEmpty(CheckpointName)) {
-        optionalParameters += String.prototype.concat(" ", "-CheckpointName", " ", CheckpointName);
-    }
-    if (!isEmpty(StartVMWaitTimeBasedCheckInterval)) {
-        optionalParameters += String.prototype.concat(" ", "-StartVMWaitTimeBasedCheckInterval", " ", StartVMWaitTimeBasedCheckInterval);
-    }
-    if (!isEmpty(StartVMStatusCheckType)) {
-        optionalParameters += String.prototype.concat(" ", "-StartVMStatusCheckType", " ", StartVMStatusCheckType);
-    }
-    if (!isEmpty(HyperV_StartVMWaitingNumberOfStatusNotifications)) {
-        optionalParameters += String.prototype.concat(" ", "-HyperV_StartVMWaitingNumberOfStatusNotifications", " ", HyperV_StartVMWaitingNumberOfStatusNotifications);
-    }
-    if (!isEmpty(HyperV_StartVMAppHealthyHeartbeatTimeout)) {
-        optionalParameters += String.prototype.concat(" ", "-HyperV_StartVMAppHealthyHeartbeatTimeout", " ", HyperV_StartVMAppHealthyHeartbeatTimeout);
-    }
-    if (!isEmpty(HyperV_PsModuleVersion)) {
-        optionalParameters += String.prototype.concat(" ", "-HyperV_PsModuleVersion", " ", HyperV_PsModuleVersion);
-    }
-    var hyperVCmd = String.prototype.concat(" ", "-ComputerName", " ", computername);
-    hyperVCmd += String.prototype.concat(" ", "-Action", " ", action);
-    hyperVCmd += String.prototype.concat(" ", "-VMName", " ", vmName);
-    hyperVCmd += String.prototype.concat(optionalParameters);
-    (0, core_1.debug)("### HyperV command script parameter: " + hyperVCmd);
-    return hyperVCmd;
-}
-async function executeInSSHMode() {
-    var sshPrivatekey = (0, core_1.getInput)("SSHPrivateKey", { required: false, trimWhitespace: true });
-    var sshHost = (0, core_1.getInput)("SSHHostName", { required: true, trimWhitespace: true });
-    var sshUsername = (0, core_1.getInput)("SSHUsername", { required: true, trimWhitespace: true });
-    var sshPort = Number.parseInt((0, core_1.getInput)("SSHPort", { required: true, trimWhitespace: true }));
-    // we use username and password if private key is not provided (default)
-    var ssh = null;
-    if (isEmpty(sshPrivatekey)) {
-        console.log("### Connecting via SSH with username and password");
-        var sshPassword = (0, core_1.getInput)("SSHPassword", { required: true, trimWhitespace: true });
-        if (isEmpty(sshPassword)) {
-            console.error("SSH password is required if no private key is provided.");
-        }
-        ssh = new PowerShellSshClient_1.PowerShellSSHClient({
-            host: sshHost,
-            port: sshPort,
-            username: sshUsername,
-            password: sshPassword,
-        }, getPwsh());
-    }
-    else {
-        console.log("### Connecting via SSH with private key");
-        ssh = new PowerShellSshClient_1.PowerShellSSHClient({
-            host: sshHost,
-            port: sshPort,
-            username: sshUsername,
-            privateKey: sshPrivatekey,
-        });
-    }
-    var scriptArguments = createHyperVScriptCommand();
-    (0, core_1.endGroup)();
-    try {
-        var result = await ssh.executeScript('./ps/HyperVServer.ps1', scriptArguments);
-        result = result.trim();
-        (0, core_1.debug)("### Result: " + result);
-        console.log("### Done");
-    }
-    catch (error) {
-        if (error instanceof Error) {
-            (0, core_1.setFailed)(error.message);
-        }
-        else {
-            (0, core_1.setFailed)("An unknown error occurred. Please check the logs. Error message:" + error);
-            throw error;
-        }
-    }
-}
-//source: https://stackoverflow.com/questions/1812245/what-is-the-best-way-to-test-for-an-empty-string-with-jquery-out-of-the-box
-function isEmpty(value) {
-    return ((typeof value == "string" && !value.trim()) ||
-        typeof value == "undefined" ||
-        value === null);
-}
-function getBoolean(value) {
-    value = value.toLowerCase().trim();
-    switch (value) {
-        case true:
-        case "true":
-        case 1:
-        case "1":
-        case "on":
-        case "yes":
-            return true;
-        default:
-            return false;
-    }
-}
-function getPwsh() {
-    var pwshCore = getBoolean("pwshcore");
-    if (pwshCore) {
-        return "pwsh";
-    }
-    else {
-        return "powershell.exe";
-    }
 }
 if (require.main === require.cache[eval('__filename')]) {
-    main();
+    run().catch(error => (0, core_1.setFailed)(error instanceof Error ? error.message : String(error)));
 }
 
 })();

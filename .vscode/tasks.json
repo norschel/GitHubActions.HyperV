@@ -16,9 +16,8 @@
         {
             "label": "ncc",
             "type": "shell",
-            "command": "ncc build index.js --license licenses.txt",
+            "command": "npm run build -- --license licenses.txt",
             "problemMatcher": [],
-            "dependsOn": "compile",
             "group": {
                 "kind": "build",
                 "isDefault": true

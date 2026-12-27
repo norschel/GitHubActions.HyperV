@@ -407,3 +407,7 @@ PowerShellSshClient.d.ts
 PowerShellSshClient.js
 PowerShellSshClient.js.map
 testbst
+
+# Compiled Node tests and Pester CI output
+tests/*.test.js
+testResults.xml

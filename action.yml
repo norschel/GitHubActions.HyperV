@@ -6,7 +6,7 @@ branding:
   color: 'purple'
 inputs:
   vmname:
-    description: 'VM name'
+    description: 'One VM name or a comma-separated list of exact names'
     required: true
     default: ''
   hostname:
@@ -14,31 +14,31 @@ inputs:
     required: true
     default: ''
   command:
-    description: 'Command to execute, e.g. start/stop'
-    required: true
-    default: 'start'
+    description: 'One of startvm, shutdownvm, turnoffvm, createcheckpoint, restorecheckpoint, removecheckpoint'
+    required: false
+    default: 'startvm'
   checkpointname:
-    description: 'Checkpoint name'
+    description: 'Exact checkpoint name, required for checkpoint commands'
     required: false
     default: ''
   startvmwaittimebasedcheckinterval:
-    description: 'Waiting time interval for WaitTimeBasedCheck of StartVM'
+    description: 'Seconds to wait after all VMs are running in WaitingTime mode'
     required: false
     default: '60'
   startvmstatuschecktype:
-    description: 'Check type of StartVM '
+    description: 'Startup check, one of HeartBeatApplicationsHealthy, WaitingTime, None'
     required: false
     default: 'HeartBeatApplicationsHealthy'
   hyperv_startvmwaitingnumberofstatusnotifications:
-    description: 'Special parameter - Number of status check notifications'
+    description: 'Maximum number of WaitingTime progress messages'
     required: false
     default: '30'
   hyperv_startvmapphealthyheartbeattimeout:
-    description: 'Special parameter - Heartbeat Timeout for VM AppHealth check '
+    description: 'Startup polling timeout in seconds'
     required: false
     default: '300'
   hyperv_psmoduleversion:
-    description: 'Special parameter - Use old ps module versions instead of latest to make it possible use old hyper-v versions'
+    description: 'Optional Hyper-V module version for older hosts'
     required: false
     default: ''
   sshmode:
@@ -54,13 +54,13 @@ inputs:
     required: false
     default: ''
   sshprivateKey:
-    description: 'SSH privatekey'
+    description: 'SSH private key (takes precedence over password)'
     required: false
     default: ''
   sshhostname:
     description: 'SSH Host, IP or DNS Name'
     required: false
-    default: '' 
+    default: ''
   sshport:
     description: 'SSH Port'
     required: false

@@ -32,8 +32,8 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Rebuild the index.js file
-        run: npm run build
+      - name: Rebuild and run Node tests
+        run: npm test
 
       - name: Compare the expected and actual dist/ directories
         id: diff
@@ -50,3 +50,23 @@ jobs:
         with:
           name: dist
           path: dist/
+
+  powershell-tests:
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-latest
+            shell: pwsh
+          - os: windows-latest
+            shell: powershell
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: ${{ matrix.shell }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Test with mocked Hyper-V cmdlets
+        run: |
+          Save-Module Pester -RequiredVersion 5.7.1 -Path $env:RUNNER_TEMP -Force
+          Import-Module (Join-Path $env:RUNNER_TEMP "Pester/5.7.1/Pester.psd1")
+          Invoke-Pester -Path ./tests -CI
