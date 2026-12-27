@@ -8,7 +8,7 @@ GitHub Actions inputs and execution. PowerShell controls VMs and checkpoints.
 ## Layout and execution
 
 - [action.yml](../action.yml) declares the inputs and defaults. GitHub Actions
-  runs the checked-in `dist/index.js` bundle on Node.js 20.
+  runs the checked-in `dist/index.js` bundle on Node.js 24.
 - [index.ts](../index.ts) reads inputs with `@actions/core`. Both execution
   modes use `scriptParameters()` to build PowerShell arguments. Pass values
   as separate local arguments or as JSON over SSH stdin.
@@ -42,7 +42,7 @@ GitHub Actions inputs and execution. PowerShell controls VMs and checkpoints.
 ## Build and verification
 
 Run from the repository root to reproduce [Check dist](workflows/check-dist.yml)
-with Node.js 23.x.
+with Node.js 24.x.
 
 ```sh
 npm ci

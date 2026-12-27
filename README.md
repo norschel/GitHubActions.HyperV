@@ -5,6 +5,7 @@ Start and stop Hyper-V virtual machines and manage their checkpoints from GitHub
 ## Changelog / What's new?
 
 - Unreleased
+  - Updated the action runtime and build pipeline to Node.js 24.
   - Fixed script lookup for workflows that use the published action.
   - Both SSH authentication methods and Windows runners now honor `pwshcore`.
     Set it to `false` on machines with only Windows PowerShell.
@@ -98,6 +99,9 @@ if both are set. The SSH host can be a Windows gateway. In SSH mode,
 
 ## Prerequisites
 
+Self-hosted runners need [GitHub Actions runner v2.327.1](https://github.com/actions/runner/releases/tag/v2.327.1)
+or later to run Node.js 24 actions. The runner supplies Node.js.
+
 Install the selected PowerShell executable and Hyper-V management tools on
 the machine running the script. Its account needs Hyper-V management
 permissions on the target server.
@@ -108,6 +112,8 @@ permissions on the target server.
   The action uploads both scripts there and attempts cleanup after execution.
 
 ## Build and test
+
+Use Node.js 24.x to match the action runtime and CI.
 
 ```sh
 npm ci
