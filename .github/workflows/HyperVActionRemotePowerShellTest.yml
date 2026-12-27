@@ -1,22 +1,21 @@
-# This is a basic workflow to help you get started with Actions
-
 name: TestOnly_HyperVActionRemotePowerShellTest
 
-# Controls when the workflow will run
 on:
-  # Allows you to run this workflow manually from the Actions tab
   workflow_dispatch:
 
-# A workflow run is made up of one or more jobs that can run sequentially or in parallel
-jobs:
-  # This workflow contains a single job called "build"
-  build:
-    # The type of runner that the job will run on
-    runs-on: [self-hosted]
+permissions:
+  contents: read
 
-    # Steps represent a sequence of tasks that will be executed as part of the job
+# Both workflows operate on the same VM and checkpoint.
+concurrency:
+  group: hyperv-win11test
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: [self-hosted, windows, hyperv-win11test]
+
     steps:
-      # Checks-out your repository under $GITHUB_WORKSPACE, so your job can access it
       - uses: actions/checkout@v7
 
       - uses: ./
