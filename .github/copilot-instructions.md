@@ -38,7 +38,8 @@ GitHub Actions inputs and execution. PowerShell controls VMs and checkpoints.
   Both SSH and local execution honor `pwshcore` (default `true`).
 - Prefer the SSH private key when both credentials are supplied. Never log
   passwords or private keys. Verify `sshhostfingerprint` before authentication
-  and enforce `sshtimeout` across the SSH session. Propagate nonzero exit
+  unless explicitly set to `false`, which must log a warning. Enforce
+  `sshtimeout` across the SSH session. Propagate nonzero exit
   codes through `setFailed` in both execution modes.
 
 ## Build and verification

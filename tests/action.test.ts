@@ -104,11 +104,28 @@ test("refuses missing or invalid host pins and out-of-range timeouts before conn
     process.env.INPUT_SSHTIMEOUT = timeout;
     await assert.rejects(run(), /sshtimeout/);
   }
-  for (const pin of ["", "MD5:abc", "SHA256:short"]) {
+  delete process.env.INPUT_SSHTIMEOUT;
+  for (const pin of ["", "MD5:abc", "SHA256:short", "off", "0", "true"]) {
     process.env.INPUT_SSHHOSTFINGERPRINT = pin;
     await assert.rejects(run(), /sshhostfingerprint/);
   }
   assert.equal(connect.mock.callCount(), 0);
+});
+
+test("sshhostfingerprint false skips host verification and warns before connecting", async t => {
+  sshInputs();
+  process.env.INPUT_SSHHOSTFINGERPRINT = "false";
+  let output = "";
+  t.mock.method(process.stdout, "write", (text: string) => {
+    output += text;
+    return true;
+  });
+  t.mock.method(Client.prototype, "connect", (options: ConnectConfig) => {
+    assert.match(output, /::warning::SSH host verification is disabled/);
+    assert.equal(options.hostVerifier, undefined);
+    throw new Error("mock connection stopped");
+  });
+  await assert.rejects(run(), /mock connection stopped/);
 });
 
 for (const key of [true, false]) {

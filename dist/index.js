@@ -55998,7 +55998,7 @@ function scriptParameters(getInput) {
     return parameters;
 }
 async function run(platform = process.platform) {
-    const { getInput } = await core;
+    const { getInput, warning } = await core;
     const sshMode = flag("sshmode", getInput("sshmode"), false);
     if (!sshMode && platform !== "win32") {
         throw new Error("PowerShell remote mode requires Windows. Enable sshmode on this runner.");
@@ -56007,15 +56007,19 @@ async function run(platform = process.platform) {
     const parameters = scriptParameters(getInput);
     if (sshMode) {
         const fingerprint = getInput("sshhostfingerprint", { required: true });
-        if (!/^SHA256:[A-Za-z0-9+/]{43}$/.test(fingerprint)) {
-            throw new Error("sshhostfingerprint must be an OpenSSH SHA256 fingerprint.");
+        const skipHostVerification = fingerprint.toLowerCase() === "false";
+        if (skipHostVerification) {
+            warning("SSH host verification is disabled. The action will accept any server host key.");
+        }
+        else if (!/^SHA256:[A-Za-z0-9+/]{43}$/.test(fingerprint)) {
+            throw new Error("sshhostfingerprint must be an OpenSSH SHA256 fingerprint or false.");
         }
         const timeout = integer("sshtimeout", getInput("sshtimeout") || "1800", 1, 2147483);
         const privateKey = getInput("sshprivatekey");
         const client = new PowerShellSshClient_1.PowerShellSSHClient({
             host: getInput("sshhostname", { required: true }),
             port: integer("sshport", getInput("sshport") || "22", 1, 65535),
-            hostVerifier: (key) => "SHA256:" + (0, node_crypto_1.createHash)("sha256").update(key).digest("base64").replace(/=$/, "") === fingerprint,
+            hostVerifier: skipHostVerification ? undefined : (key) => "SHA256:" + (0, node_crypto_1.createHash)("sha256").update(key).digest("base64").replace(/=$/, "") === fingerprint,
             username: getInput("sshusername", { required: true }),
             ...(privateKey ? { privateKey } : {
                 password: getInput("sshpassword", { required: true, trimWhitespace: false }),

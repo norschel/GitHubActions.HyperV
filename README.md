@@ -14,7 +14,8 @@ Start and stop Hyper-V virtual machines and manage their checkpoints from GitHub
   - Fixed multi-VM polling, heartbeat timeouts and short startup waits.
   - Isolated each SSH run in its own temporary directory.
   - **Breaking change for SSH users** — supply `sshhostfingerprint` to verify
-    the server before authentication. SSH operations now time out after 30
+    the server before authentication. An explicit `false` disables verification
+    and logs a warning. SSH operations now time out after 30
     minutes by default. Timestamp names survive the PowerShell handoff.
   - Recheck all VMs together before reporting readiness and verify the
     restored checkpoint ID on each VM.
@@ -81,6 +82,11 @@ Store just the `SHA256:…` field for the host key negotiated by SSH in the
 `HYPERV_SSH_HOST_FINGERPRINT` Actions variable. With a gateway, pin the
 gateway's host key. Verify any key rotation before changing the variable.
 
+To disable host verification for a step, replace the fingerprint in its
+`with` block with `sshhostfingerprint: false`. The action logs a warning and
+accepts any server key. An impersonating server could receive your SSH
+password. Omitting the input or leaving it empty still fails in SSH mode.
+
 ### Commands and inputs
 
 Supply `hostname` and `vmname` for every operation. Use comma-separated,
@@ -111,7 +117,7 @@ restore or remove must exist and have a unique name on its VM.
 | `hyperv_startvmapphealthyheartbeattimeout` | `300` | Seconds allowed for startup polling across all VMs. Zero uses the default. The fixed wait follows polling. |
 | `hyperv_psmoduleversion` | System default | Load a specific Hyper-V PowerShell module version for older hosts. |
 | `sshmode` | `false` | Enable SSH and supply `sshhostname`, `sshhostfingerprint`, `sshusername` and a credential. |
-| `sshhostfingerprint` | Required for SSH | OpenSSH SHA256 fingerprint of the SSH server's public host key. A mismatch fails the step. |
+| `sshhostfingerprint` | Required for SSH | OpenSSH SHA256 fingerprint of the SSH server's public host key. A mismatch fails the step. Set to `false` to skip verification (insecure). |
 | `sshport` | `22` | SSH server port. |
 | `sshtimeout` | `1800` | Overall SSH deadline in seconds (1–2147483), including connection, uploads, execution and cleanup. |
 

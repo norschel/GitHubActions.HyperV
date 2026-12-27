@@ -62,7 +62,7 @@ inputs:
     required: false
     default: ''
   sshhostfingerprint:
-    description: 'Trusted OpenSSH SHA256 host key fingerprint, required in SSH mode'
+    description: 'Required in SSH mode. Supply a trusted OpenSSH SHA256 host fingerprint or set to false to accept any host key (insecure).'
     required: false
     default: ''
   sshtimeout:
